@@ -1,0 +1,1126 @@
+local Players           = game:GetService("Players")
+local RunService        = game:GetService("RunService")
+local UserInputService  = game:GetService("UserInputService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace         = game:GetService("Workspace")
+
+local LP = Players.LocalPlayer
+local PG = LP:WaitForChild("PlayerGui")
+
+local Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
+
+local Window = Rayfield:CreateWindow({
+    Name = "Garden of AISlop",
+    LoadingTitle = "Garden of AISlop",
+    LoadingSubtitle = "by Innovator",
+    Theme = "Amethyst",
+    ConfigurationSaving = { Enabled = false },
+    Discord = { Enabled = false },
+    KeySystem = false,
+})
+
+local CombatTab   = Window:CreateTab("Combat", "sword")
+local MoveTab     = Window:CreateTab("Movement", "wind")
+local TargetTab   = Window:CreateTab("Targeting", "crosshair")
+local VisualTab   = Window:CreateTab("Visual", "eye")
+local InfoTab     = Window:CreateTab("Info", "info")
+local SettingsTab = Window:CreateTab("Settings", "settings")
+
+local function safeRequire(parent, name)
+    if not parent then return nil end
+    local inst = parent:FindFirstChild(name)
+    if not inst then return nil end
+    local ok, r = pcall(require, inst)
+    return ok and r or nil
+end
+
+local PlantNet   = ReplicatedStorage:WaitForChild("PlantNet", 10)
+local Fire       = PlantNet and PlantNet:FindFirstChild("Fire")
+local Reload     = PlantNet and PlantNet:FindFirstChild("Reload")
+local LocalShot  = PlantNet and PlantNet:FindFirstChild("LocalShot")
+local MoveState  = PlantNet and PlantNet:FindFirstChild("MoveState")
+local BonsaiCast = PlantNet and PlantNet:FindFirstChild("BonsaiCast")
+
+local _combatConfig, _plantRegistry
+local function ensureCombatConfig()
+    if not _combatConfig then _combatConfig = safeRequire(PlantNet, "CombatConfig") end
+    return _combatConfig
+end
+local function ensurePlantRegistry()
+    if not _plantRegistry then _plantRegistry = safeRequire(PlantNet, "PlantRegistry") end
+    return _plantRegistry
+end
+
+local State = {
+    char = nil, hum = nil, hrp = nil,
+    plantType = nil,
+    plantInfo = nil,
+    flags = {
+        autoKill        = false,
+        autoReload      = true,
+        autoDetect      = true,
+        aimAimCam       = true,
+        useHitPart      = true,
+        forceSlice      = false,
+        forceRipe       = true,
+        autoResetCd     = false,
+        safeCooldown    = true,
+        speedOverride   = false,
+        jumpOverride    = false,
+        moveMult        = false,
+        speedUp         = false,
+        boostUntil      = false,
+        altHasteUntil   = false,
+        carryMult       = false,
+        hyperUntil      = false,
+        noSlow          = false,
+        glide           = false,
+        spoofSprint     = false,
+        hover           = false,
+        doubleJump      = false,
+        noJumpCd        = false,
+        espEnabled      = false,
+        espShowName     = true,
+        espShowHealth   = true,
+        hitboxEnabled   = false,
+        hitboxHead      = true,
+        hitboxBody      = true,
+        hitboxTank      = false,
+    },
+    vals = {
+        fireInterval   = 0.05,
+        reloadDelay    = 1.2,
+        scanInterval   = 0.3,
+        maxRange       = 10000,
+        walkSpeed      = 24,
+        walkSpeedMax   = 32,
+        jumpHeight     = 16,
+        jumpHeightMax  = 25,
+        moveMult       = 1.5,
+        moveMultMax    = 2.5,
+        boostMult      = 1.7,
+        boostMax       = 2.0,
+        altHaste       = 1.5,
+        altHasteMax    = 2.0,
+        carryMult      = 2.0,
+        carryMax       = 2.0,
+        hoverTime      = 5,
+        timerDuration  = 5,
+        timerRefresh   = 0.2,
+        noSlowInterval = 0.1,
+        jumpCooldown   = 0.18,
+        noJumpCdCd     = 0.05,
+        espUpdate      = 0.25,
+        espMaxDistance = 2000,
+        hitboxSize     = 2.0,
+        hitboxMax      = 5.0,
+    },
+    timers = {
+        lastFire       = -math.huge,
+        lastScan       = -math.huge,
+        lastNoSlow     = 0,
+        lastJump       = 0,
+        lastNoJumpCd   = 0,
+        lastTimerBoost = 0,
+        lastTimerAlt   = 0,
+        lastTimerHyper = 0,
+        lastEspScan    = 0,
+        lastEspUpdate  = 0,
+        lastHitboxScan = 0,
+    },
+    stats = { fires = 0, reloads = 0 },
+    scanCache = { target = nil, dist = math.huge, part = nil },
+    espData = {},
+    hitboxOrig = {},
+    hitboxModels = {},
+}
+
+local ammo = {
+    current = 0,
+    max = 0,
+    type = nil,
+    cfg = nil,
+    reloading = false,
+    reloadEnd = 0,
+}
+
+local function getAmmoConfig(pt)
+    local CC = ensureCombatConfig()
+    if not CC then return nil end
+    if pt == "Cactus" and CC.Revolver then
+        return { max = CC.Revolver.Mag, reloadTime = CC.Revolver.ReloadTime, kind = "mag" }
+    elseif pt == "Kiwi" and CC.KiwiBow then
+        return { max = CC.KiwiBow.Mag, reloadTime = CC.KiwiBow.ReloadTime, kind = "mag" }
+    elseif pt == "Carrot" and CC.CarrotKunai then
+        return { max = CC.CarrotKunai.Mag, reloadTime = CC.CarrotKunai.ReloadTime, kind = "mag" }
+    elseif pt == "Melon" and CC.MelonShotgun then
+        return { max = CC.MelonShotgun.Mag, reloadTime = CC.MelonShotgun.ReloadTime, kind = "mag" }
+    elseif pt == "Popcorn" and CC.Minigun then
+        return { max = 1, reloadTime = CC.Minigun.Hopper.VentTime, kind = "drain",
+                 drain = CC.Minigun.Hopper.Drain, interval = CC.Minigun.Interval }
+    elseif pt == "Chilli" and CC.Flame then
+        return { max = 1, reloadTime = CC.Flame.Fuel.VentTime, kind = "drain",
+                 drain = CC.Flame.Fuel.Drain, interval = CC.Flame.Interval }
+    elseif pt == "Tomato" and CC.Sling then
+        return { max = CC.Sling.Tomatoes, reloadTime = CC.Sling.RegrowTime, kind = "regrow",
+                 regrowTime = CC.Sling.RegrowTime }
+    elseif pt == "Dandelion" and CC.Seeds then
+        return { max = CC.Seeds.Count, reloadTime = 1, kind = "regrow", regrowTime = 1 }
+    end
+    return nil
+end
+
+local function initAmmo()
+    local pt = State.plantType or (State.char and State.char:GetAttribute("PlantType"))
+    ammo.type = pt
+    ammo.cfg = getAmmoConfig(pt)
+    if ammo.cfg then
+        ammo.max = ammo.cfg.max
+        ammo.current = ammo.max
+    else
+        ammo.max = 0
+        ammo.current = 0
+    end
+    ammo.reloading = false
+    ammo.reloadEnd = 0
+end
+
+local function onChar(char)
+    State.char = char
+    State.hum  = char and char:FindFirstChildOfClass("Humanoid")
+    State.hrp  = char and char:FindFirstChild("HumanoidRootPart")
+    State.plantType = char and char:GetAttribute("PlantType")
+    if State.plantType then
+        local PR = ensurePlantRegistry()
+        State.plantInfo = PR and PR.Plants and PR.Plants[State.plantType]
+    end
+    initAmmo()
+    if char then
+        char:GetAttributeChangedSignal("PlantType"):Connect(function()
+            local newPt = char:GetAttribute("PlantType")
+            if newPt and newPt ~= State.plantType then
+                State.plantType = newPt
+                local PR = ensurePlantRegistry()
+                State.plantInfo = PR and PR.Plants and PR.Plants[newPt]
+                State.timers.lastFire = -math.huge
+                initAmmo()
+                refreshInfo()
+            end
+        end)
+    end
+end
+onChar(LP.Character)
+LP.CharacterAdded:Connect(onChar)
+
+local function getChar() return State.char or LP.Character end
+local function getHum()
+    local c = getChar()
+    return (c and c:FindFirstChildOfClass("Humanoid")) or State.hum
+end
+local function getHRP()
+    local c = getChar()
+    return (c and c:FindFirstChild("HumanoidRootPart")) or State.hrp
+end
+local function serverNow() return Workspace:GetServerTimeNow() end
+local function getAttr(name, default)
+    local c = getChar()
+    if not c then return default end
+    local v = c:GetAttribute(name)
+    if v == nil then return default end
+    return v
+end
+local function setAttr(name, v)
+    local c = getChar()
+    if c then c:SetAttribute(name, v) end
+end
+local function fireMoveState(gliding, sprinting)
+    if MoveState then pcall(function() MoveState:FireServer(gliding == true, sprinting == true) end) end
+end
+local function fireBonsaiCast(n)
+    if BonsaiCast then pcall(function() BonsaiCast:Fire(n or 4) end) end
+end
+
+local function tryReload()
+    if ammo.reloading then return end
+    if not ammo.cfg then return end
+    local char = getChar()
+    if not char then return end
+    ammo.reloading = true
+    ammo.reloadEnd = os.clock() + (ammo.cfg.reloadTime or 1.2)
+    if ammo.cfg.kind == "mag" then
+        pcall(function() char:SetAttribute("LocalReloadT", Workspace:GetServerTimeNow()) end)
+        if Reload then pcall(function() Reload:FireServer() end) end
+    elseif ammo.cfg.kind == "drain" then
+        pcall(function() char:SetAttribute("LocalVentT", Workspace:GetServerTimeNow()) end)
+    end
+    State.stats.reloads = State.stats.reloads + 1
+end
+
+local function ammoTick(dt)
+    if not ammo.cfg then return end
+    if ammo.reloading then
+        if os.clock() >= ammo.reloadEnd then
+            ammo.current = ammo.max
+            ammo.reloading = false
+        end
+    elseif ammo.cfg.kind == "regrow" then
+        ammo.current = math.min(ammo.max, ammo.current + dt / ammo.cfg.regrowTime)
+    end
+end
+
+local function isEnemyModel(model)
+    if not model or not model:IsA("Model") then return false end
+    if Players:GetPlayerFromCharacter(model) then return false end
+    if model == getChar() then return false end
+    local h = model:FindFirstChildOfClass("Humanoid")
+    if not h or h.Health <= 0 then return false end
+    return true
+end
+
+local function getTargetPart(model, preferHead)
+    if not model then return nil end
+    if preferHead then
+        local head = model:FindFirstChild("Head")
+        if head and head:IsA("BasePart") then return head end
+    end
+    return model:FindFirstChild("HumanoidRootPart")
+        or model.PrimaryPart
+        or model:FindFirstChildWhichIsA("BasePart", true)
+end
+
+local function findNearestEnemy()
+    local hrp = getHRP()
+    if not hrp then return nil, math.huge, nil end
+    local myPos = hrp.Position
+    local best, bestDist, bestPart = nil, math.huge, nil
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("Humanoid") and d.Parent and d.Health > 0 then
+            local model = d.Parent
+            if model:IsA("Model") and isEnemyModel(model) then
+                local root = model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+                if root then
+                    local dist = (root.Position - myPos).Magnitude
+                    if dist < bestDist and dist <= State.vals.maxRange then
+                        bestDist = dist
+                        best = model
+                        bestPart = getTargetPart(model, true)
+                    end
+                end
+            end
+        end
+    end
+    return best, bestDist, bestPart
+end
+
+local function getMuzzle()
+    local char = getChar()
+    if not char then return nil end
+    local pt = State.plantType or char:GetAttribute("PlantType")
+    local hrp = getHRP()
+    if not hrp then return nil end
+    local candidates = {}
+    if pt == "Cactus" then
+        local gl = char:FindFirstChild("CS_GunL")
+        local gr = char:FindFirstChild("CS_GunR")
+        local ml = gl and gl:FindFirstChild("Muzzle")
+        local mr = gr and gr:FindFirstChild("Muzzle")
+        if ml then table.insert(candidates, ml.WorldPosition) end
+        if mr then table.insert(candidates, mr.WorldPosition) end
+    elseif pt == "Rhubarb" then
+        local rb = char:FindFirstChild("RB_Barrel")
+        local m = rb and rb:FindFirstChild("Muzzle")
+        if m then table.insert(candidates, m.WorldPosition) end
+    elseif pt == "Chilli" then
+        local cl = char:FindFirstChild("CH_CannonL")
+        local cr = char:FindFirstChild("CH_CannonR")
+        local ml = cl and cl:FindFirstChild("Muzzle")
+        local mr = cr and cr:FindFirstChild("Muzzle")
+        if ml and mr then
+            table.insert(candidates, (ml.WorldPosition + mr.WorldPosition) / 2)
+        elseif ml then
+            table.insert(candidates, ml.WorldPosition)
+        end
+    elseif pt == "Popcorn" then
+        local gun = char:FindFirstChild("PT_Gun")
+        local m = gun and gun:FindFirstChild("Muzzle")
+        if m then table.insert(candidates, m.WorldPosition) end
+    elseif pt == "Kiwi" then
+        local gun = char:FindFirstChild("KW_Gun")
+        local m = gun and gun:FindFirstChild("Muzzle")
+        if m then table.insert(candidates, m.WorldPosition) end
+    elseif pt == "Dandelion" then
+        local head = char:FindFirstChild("DL_Head")
+        if head then table.insert(candidates, head.Position + head.CFrame.UpVector * 0.4) end
+    elseif pt == "Sproutling" then
+        local head = char:FindFirstChild("SP_Body") or char:FindFirstChild("Head")
+        if head then table.insert(candidates, head.Position) end
+    elseif pt == "Tomato" then
+        local handR = char:FindFirstChild("TT_ForeR")
+        local handL = char:FindFirstChild("TT_ForeL")
+        local hr = handR and handR:FindFirstChild("Hand")
+        local hl = handL and handL:FindFirstChild("Hand")
+        if hr then table.insert(candidates, hr.WorldPosition) end
+        if hl then table.insert(candidates, hl.WorldPosition) end
+    elseif pt == "Pitcher" then
+        local body = char:FindFirstChild("PB_Body")
+        if body then table.insert(candidates, body.Position) end
+    end
+    if #candidates == 0 then
+        return hrp.Position + Vector3.new(0, 2, 0)
+    end
+    return candidates[1]
+end
+
+local function getFireSignature()
+    local pt = State.plantType or (getChar() and getChar():GetAttribute("PlantType"))
+    if not pt then return "generic" end
+    if pt == "Cactus" or pt == "Popcorn" then return "hitpart"
+    elseif pt == "Kiwi" then return "claims"
+    elseif pt == "Sproutling" then return "velocity"
+    elseif pt == "Tomato" then return "velocity_ripe"
+    else return "generic" end
+end
+
+local function getFireInterval()
+    if not State.flags.safeCooldown then return State.vals.fireInterval end
+    local CC = ensureCombatConfig()
+    local pt = State.plantType or (getChar() and getChar():GetAttribute("PlantType"))
+    if CC then
+        if pt == "Cactus" and CC.Revolver then return CC.Revolver.FireInterval or State.vals.fireInterval end
+        if pt == "Popcorn" and CC.Minigun then return CC.Minigun.Interval or State.vals.fireInterval end
+        if pt == "Kiwi" and CC.KiwiBow then return CC.KiwiBow.FireInterval or State.vals.fireInterval end
+        if pt == "Tomato" and CC.Sling then return CC.Sling.TapInterval or State.vals.fireInterval end
+        if pt == "Chilli" and CC.Flame then return CC.Flame.Interval or State.vals.fireInterval end
+        if pt == "Dandelion" and CC.Seeds then return CC.Seeds.FireInterval or State.vals.fireInterval end
+        if pt == "Rhubarb" and CC.Sniper then return CC.Sniper.FireInterval or State.vals.fireInterval end
+        if pt == "Pitcher" and CC.Punch then return CC.Punch.FireInterval or State.vals.fireInterval end
+    end
+    return State.vals.fireInterval
+end
+
+local function canShootNow()
+    if not Fire then return false end
+    if ammo.reloading then return false end
+    if ammo.cfg then
+        if (ammo.cfg.kind == "mag" or ammo.cfg.kind == "drain") and ammo.current <= 0 then
+            tryReload()
+            return false
+        end
+        if ammo.cfg.kind == "regrow" and ammo.current < 1 then
+            return false
+        end
+    end
+    local char = getChar()
+    if not char then return false end
+    local hum = getHum()
+    if not hum or hum.Health <= 0 then return false end
+    local nowT = serverNow()
+    if (char:GetAttribute("LocalSlowUntil") or 0) > nowT then return false end
+    if (char:GetAttribute("LocalRollUntil") or 0) > nowT then return false end
+    if (char:GetAttribute("LocalStompUntil") or 0) > nowT then return false end
+    return true
+end
+
+local function resetClientCooldowns()
+    if not State.flags.autoResetCd then return end
+    local char = getChar()
+    if not char then return end
+    local t = serverNow()
+    for _, name in ipairs({
+        "LocalAbilityT","LocalSeedsT","LocalReloadT","LocalThrowT",
+        "LocalGunT","LocalFlameT",
+    }) do
+        if (char:GetAttribute(name) or 0) > 0 then
+            pcall(function() char:SetAttribute(name, 0) end)
+        end
+    end
+    if (char:GetAttribute("LocalRapidUntil") or 0) > t then
+        pcall(function() char:SetAttribute("LocalRapidUntil", t) end)
+    end
+    if (char:GetAttribute("LocalBlastUntil") or 0) > t then
+        pcall(function() char:SetAttribute("LocalBlastUntil", t) end)
+    end
+    if (char:GetAttribute("LocalTwistUntil") or 0) > t then
+        pcall(function() char:SetAttribute("LocalTwistUntil", t) end)
+    end
+end
+
+local function doFire(targetModel)
+    if not Fire then return false end
+    if not canShootNow() then return false end
+    local nowT = os.clock()
+    local interval = getFireInterval()
+    if nowT - State.timers.lastFire < interval then return false end
+    State.timers.lastFire = nowT
+
+    local char = getChar()
+    local hrp = getHRP()
+    if not char or not hrp then return false end
+    local pos = getMuzzle()
+    if not pos then return false end
+
+    local target = targetModel or State.scanCache.target
+    local targetPart = nil
+    if target and target.Parent then
+        targetPart = getTargetPart(target, State.flags.useHitPart)
+    end
+    local dir, hitPos
+    if targetPart then
+        local delta = targetPart.Position - pos
+        if delta.Magnitude < 0.01 then return false end
+        dir = delta.Unit
+        hitPos = targetPart.Position
+    else
+        dir = (Workspace.CurrentCamera and Workspace.CurrentCamera.CFrame.LookVector) or Vector3.new(0, 0, -1)
+    end
+
+    if State.flags.aimAimCam and targetPart then
+        local lookAt = Vector3.new(targetPart.Position.X, hrp.Position.Y, targetPart.Position.Z)
+        if (lookAt - hrp.Position).Magnitude > 0.1 then
+            hrp.CFrame = CFrame.new(hrp.Position, lookAt)
+        end
+    end
+
+    local sig = getFireSignature()
+    local ok = false
+    if sig == "hitpart" then
+        local hp = (targetPart and targetPart:IsA("BasePart")) and targetPart or nil
+        local hpos = targetPart and targetPart.Position or nil
+        ok = pcall(function() Fire:FireServer(pos, dir, hp, hpos) end)
+    elseif sig == "claims" then
+        local claims = {}
+        if targetPart and targetPart:IsA("BasePart") then
+            claims = { { targetPart, targetPart.Position } }
+        end
+        local slice = State.flags.forceSlice
+        ok = pcall(function() Fire:FireServer(pos, dir * 80, slice, claims) end)
+    elseif sig == "velocity" then
+        local vel = dir * 60
+        ok = pcall(function() Fire:FireServer(pos, vel) end)
+    elseif sig == "velocity_ripe" then
+        local vel = dir * 60
+        local ripe = State.flags.forceRipe and 1 or 0
+        ok = pcall(function() Fire:FireServer(pos, vel, ripe) end)
+    else
+        ok = pcall(function() Fire:FireServer(pos, dir) end)
+    end
+
+    if ok then
+        State.stats.fires = State.stats.fires + 1
+        if LocalShot then
+            local pt = State.plantType
+            local idx = 1
+            if pt == "Cactus" then
+                State.stats.cactusFlip = -(State.stats.cactusFlip or 1)
+                idx = State.stats.cactusFlip
+            end
+            pcall(function() LocalShot:Fire(char, idx) end)
+        end
+        if ammo.cfg then
+            if ammo.cfg.kind == "mag" then
+                ammo.current = ammo.current - 1
+            elseif ammo.cfg.kind == "drain" then
+                ammo.current = math.max(0, ammo.current - ammo.cfg.drain * ammo.cfg.interval)
+            elseif ammo.cfg.kind == "regrow" then
+                ammo.current = ammo.current - 1
+            end
+        end
+        return true
+    end
+    return false
+end
+
+local function movementTick()
+    local char, hum, hrp = getChar(), getHum(), getHRP()
+    if not char or not hum or not hrp then return end
+    local nowT = os.clock()
+
+    if State.flags.noSlow and nowT - State.timers.lastNoSlow >= State.vals.noSlowInterval then
+        State.timers.lastNoSlow = nowT
+        local t = serverNow()
+        local slow = char:GetAttribute("LocalSlowUntil") or 0
+        local held = char:GetAttribute("HeldUntil") or 0
+        if slow > t then char:SetAttribute("LocalSlowUntil", t) end
+        if held > t then char:SetAttribute("HeldUntil", t) end
+    end
+
+    if State.flags.speedOverride then
+        local target = math.clamp(State.vals.walkSpeed, 16, State.vals.walkSpeedMax)
+        if math.abs(hum.WalkSpeed - target) > 0.1 then
+            hum.WalkSpeed = target
+        end
+    end
+
+    if State.flags.jumpOverride then
+        local target = math.clamp(State.vals.jumpHeight, 8, State.vals.jumpHeightMax)
+        if math.abs(hum.JumpHeight - target) > 0.1 then
+            hum.JumpHeight = target
+        end
+    end
+
+    if State.flags.moveMult then
+        local v = math.clamp(State.vals.moveMult, 0.1, State.vals.moveMultMax)
+        if char:GetAttribute("LocalMoveMult") ~= v then
+            char:SetAttribute("LocalMoveMult", v)
+        end
+    end
+
+    if State.flags.speedUp then
+        local v = math.clamp(State.vals.boostMult, 0.1, State.vals.boostMax)
+        if char:GetAttribute("SpeedUp") ~= v then
+            char:SetAttribute("SpeedUp", v)
+        end
+    end
+
+    if State.flags.boostUntil and nowT - State.timers.lastTimerBoost >= State.vals.timerRefresh then
+        State.timers.lastTimerBoost = nowT
+        char:SetAttribute("LocalBoostUntil", serverNow() + State.vals.timerDuration)
+    end
+
+    if State.flags.altHasteUntil and nowT - State.timers.lastTimerAlt >= State.vals.timerRefresh then
+        State.timers.lastTimerAlt = nowT
+        local v = math.clamp(State.vals.altHaste, 0.1, State.vals.altHasteMax)
+        char:SetAttribute("AltHasteUntil", serverNow() + State.vals.timerDuration)
+        char:SetAttribute("AltHaste", v)
+    end
+
+    if State.flags.carryMult then
+        local v = math.clamp(State.vals.carryMult, 0.1, State.vals.carryMax)
+        if char:GetAttribute("CarryMult") ~= v then
+            char:SetAttribute("CarryMult", v)
+        end
+    end
+
+    if State.flags.hyperUntil and nowT - State.timers.lastTimerHyper >= State.vals.timerRefresh then
+        State.timers.lastTimerHyper = nowT
+        char:SetAttribute("LocalHyperUntil", serverNow() + State.vals.timerDuration)
+    end
+
+    if State.flags.glide then
+        if char:GetAttribute("Gliding") ~= true then
+            char:SetAttribute("Gliding", true)
+            fireMoveState(true, getAttr("Sprinting", false))
+        end
+        local v = hrp.AssemblyLinearVelocity
+        if v.Y < -7 then
+            hrp.AssemblyLinearVelocity = Vector3.new(v.X, -7, v.Z)
+        end
+    end
+
+    if State.flags.spoofSprint then
+        fireMoveState(State.flags.glide, true)
+    end
+
+    if State.flags.hover then
+        if LP:GetAttribute("LocalHover") ~= 1 then
+            pcall(function() LP:SetAttribute("LocalHover", 1) end)
+        end
+    end
+
+    if State.flags.doubleJump and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        if nowT - State.timers.lastJump > State.vals.jumpCooldown then
+            local st = hum:GetState()
+            if st == Enum.HumanoidStateType.Freefall or st == Enum.HumanoidStateType.Jumping then
+                State.timers.lastJump = nowT
+                local v = hrp.AssemblyLinearVelocity
+                hrp.AssemblyLinearVelocity = Vector3.new(v.X, math.sqrt(2 * Workspace.Gravity * 8) * 1.08, v.Z)
+                fireBonsaiCast(4)
+            end
+        end
+    end
+
+    if State.flags.noJumpCd and UserInputService:IsKeyDown(Enum.KeyCode.Space) then
+        if nowT - State.timers.lastNoJumpCd > State.vals.noJumpCdCd then
+            State.timers.lastNoJumpCd = nowT
+            hum:ChangeState(Enum.HumanoidStateType.Jumping)
+        end
+    end
+end
+
+local function destroyEsp(model)
+    local d = State.espData[model]
+    if not d then return end
+    pcall(function() if d.highlight then d.highlight:Destroy() end end)
+    pcall(function() if d.billboard then d.billboard:Destroy() end end)
+    State.espData[model] = nil
+end
+
+local function createEsp(model, hum)
+    if not model or not model.Parent then return nil end
+    local head = model:FindFirstChild("Head") or model:FindFirstChild("HumanoidRootPart") or model.PrimaryPart
+    if not head then return nil end
+
+    local hl = Instance.new("Highlight")
+    hl.Name = "GoA_ESP_HL"
+    hl.FillColor = Color3.fromRGB(0, 170, 255)
+    hl.OutlineColor = Color3.fromRGB(0, 170, 255)
+    hl.FillTransparency = 0.6
+    hl.OutlineTransparency = 0
+    hl.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+    hl.Adornee = model
+    hl.Parent = model
+
+    local bb = Instance.new("BillboardGui")
+    bb.Name = "GoA_ESP_BB"
+    bb.Size = UDim2.new(0, 220, 0, 44)
+    bb.StudsOffsetWorldSpace = Vector3.new(0, 3, 0)
+    bb.AlwaysOnTop = true
+    bb.MaxDistance = State.vals.espMaxDistance
+    bb.Adornee = head
+    bb.Parent = model
+
+    local layout = Instance.new("UIListLayout")
+    layout.SortOrder = Enum.SortOrder.LayoutOrder
+    layout.HorizontalAlignment = Enum.HorizontalAlignment.Center
+    layout.Parent = bb
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.Name = "NameLabel"
+    nameLabel.Size = UDim2.new(1, 0, 0, 18)
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.TextColor3 = Color3.fromRGB(255, 255, 255)
+    nameLabel.TextStrokeTransparency = 0
+    nameLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    nameLabel.TextSize = 13
+    nameLabel.Font = Enum.Font.GothamBold
+    nameLabel.Text = model.Name
+    nameLabel.LayoutOrder = 1
+    nameLabel.Parent = bb
+
+    local hpLabel = Instance.new("TextLabel")
+    hpLabel.Name = "HpLabel"
+    hpLabel.Size = UDim2.new(1, 0, 0, 16)
+    hpLabel.BackgroundTransparency = 1
+    hpLabel.TextColor3 = Color3.fromRGB(255, 100, 100)
+    hpLabel.TextStrokeTransparency = 0
+    hpLabel.TextStrokeColor3 = Color3.fromRGB(0, 0, 0)
+    hpLabel.TextSize = 11
+    hpLabel.Font = Enum.Font.Code
+    hpLabel.Text = "HP: ?"
+    hpLabel.LayoutOrder = 2
+    hpLabel.Parent = bb
+
+    return {
+        highlight = hl,
+        billboard = bb,
+        head = head,
+        nameLabel = nameLabel,
+        hpLabel = hpLabel,
+        target = model,
+    }
+end
+
+local function espTick()
+    if not State.flags.espEnabled then
+        for model, _ in pairs(State.espData) do
+            destroyEsp(model)
+        end
+        return
+    end
+
+    local nowT = os.clock()
+    if nowT - State.timers.lastEspScan >= State.vals.espUpdate then
+        State.timers.lastEspScan = nowT
+        local seen = {}
+        for _, d in ipairs(Workspace:GetDescendants()) do
+            if d:IsA("Humanoid") and d.Parent and d.Health > 0 then
+                local model = d.Parent
+                if model:IsA("Model") and isEnemyModel(model) then
+                    seen[model] = true
+                    local data = State.espData[model]
+                    if not data or data.target ~= model or not data.highlight or not data.highlight.Parent or not data.billboard or not data.billboard.Parent then
+                        if data then destroyEsp(model) end
+                        State.espData[model] = createEsp(model, d)
+                    end
+                end
+            end
+        end
+        for model, _ in pairs(State.espData) do
+            if not seen[model] or not model.Parent then
+                destroyEsp(model)
+            end
+        end
+    end
+
+    if nowT - State.timers.lastEspUpdate >= State.vals.espUpdate then
+        State.timers.lastEspUpdate = nowT
+        for model, data in pairs(State.espData) do
+            if model.Parent and data.hpLabel then
+                local hum = model:FindFirstChildOfClass("Humanoid")
+                if hum then
+                    data.hpLabel.Text = string.format("HP: %d/%d", math.floor(hum.Health), math.floor(hum.MaxHealth))
+                    data.hpLabel.Visible = State.flags.espShowHealth
+                end
+                if data.nameLabel then
+                    data.nameLabel.Visible = State.flags.espShowName
+                end
+            end
+        end
+    end
+end
+
+local function findHitboxParts(model)
+    local result = { head = {}, body = {}, tank = {} }
+    if not model then return result end
+    for _, d in ipairs(model:GetDescendants()) do
+        if d:IsA("BasePart") then
+            local nl = d.Name:lower()
+            if nl:find("head", 1, true) then
+                table.insert(result.head, d)
+            elseif nl:find("body", 1, true) then
+                table.insert(result.body, d)
+            elseif nl:find("tank", 1, true) then
+                table.insert(result.tank, d)
+            end
+        end
+    end
+    return result
+end
+
+local function applyHitbox(model)
+    if not model or not model.Parent then return end
+    local hum = model:FindFirstChildOfClass("Humanoid")
+    if not hum or hum.Health <= 0 then return end
+    local parts = findHitboxParts(model)
+    local mult = math.clamp(State.vals.hitboxSize, 1, State.vals.hitboxMax)
+
+    local function scaleGroup(group, enabled)
+        for _, p in ipairs(group) do
+            if enabled then
+                if not State.hitboxOrig[p] then
+                    State.hitboxOrig[p] = p.Size
+                end
+                local orig = State.hitboxOrig[p]
+                p.Size = Vector3.new(orig.X * mult, orig.Y * mult, orig.Z * mult)
+                p.CanCollide = false
+            else
+                if State.hitboxOrig[p] then
+                    p.Size = State.hitboxOrig[p]
+                    State.hitboxOrig[p] = nil
+                end
+            end
+        end
+    end
+
+    scaleGroup(parts.head, State.flags.hitboxHead)
+    scaleGroup(parts.body, State.flags.hitboxBody)
+    scaleGroup(parts.tank, State.flags.hitboxTank)
+
+    State.hitboxModels[model] = true
+end
+
+local function resetHitbox(model)
+    local parts = findHitboxParts(model)
+    local function resetGroup(group)
+        for _, p in ipairs(group) do
+            if State.hitboxOrig[p] then
+                p.Size = State.hitboxOrig[p]
+                State.hitboxOrig[p] = nil
+            end
+        end
+    end
+    resetGroup(parts.head)
+    resetGroup(parts.body)
+    resetGroup(parts.tank)
+    State.hitboxModels[model] = nil
+end
+
+local function hitboxTick()
+    if not State.flags.hitboxEnabled then
+        for model, _ in pairs(State.hitboxModels) do
+            if model and model.Parent then resetHitbox(model) end
+        end
+        State.hitboxModels = {}
+        State.hitboxOrig = {}
+        return
+    end
+
+    local nowT = os.clock()
+    if nowT - State.timers.lastHitboxScan < 0.5 then return end
+    State.timers.lastHitboxScan = nowT
+
+    local seen = {}
+    for _, d in ipairs(Workspace:GetDescendants()) do
+        if d:IsA("Humanoid") and d.Parent and d.Health > 0 then
+            local model = d.Parent
+            if model:IsA("Model") and isEnemyModel(model) then
+                seen[model] = true
+                applyHitbox(model)
+            end
+        end
+    end
+    for model, _ in pairs(State.hitboxModels) do
+        if not seen[model] or not model.Parent then
+            resetHitbox(model)
+        end
+    end
+end
+
+local function tick(dt)
+    local nowT = os.clock()
+    ammoTick(dt)
+    movementTick()
+    espTick()
+    hitboxTick()
+    if State.flags.autoKill then
+        if nowT - State.timers.lastScan >= State.vals.scanInterval then
+            State.timers.lastScan = nowT
+            local target, dist, part = findNearestEnemy()
+            State.scanCache.target = target
+            State.scanCache.dist = dist
+            State.scanCache.part = part
+        end
+        if State.scanCache.target and State.scanCache.target.Parent and State.scanCache.part then
+            doFire(State.scanCache.target)
+        end
+        resetClientCooldowns()
+    end
+end
+
+RunService.Heartbeat:Connect(function(dt)
+    pcall(function() tick(dt) end)
+end)
+
+CombatTab:CreateSection("Main")
+CombatTab:CreateToggle({Name = "Auto-Kill", CurrentValue = false, Flag = "autoKill",
+    Callback = function(v) State.flags.autoKill = v end})
+CombatTab:CreateToggle({Name = "Auto-Reload (server-sync)", CurrentValue = true, Flag = "autoReload",
+    Callback = function(v) State.flags.autoReload = v end})
+CombatTab:CreateToggle({Name = "Aim character toward target", CurrentValue = true, Flag = "aimAimCam",
+    Callback = function(v) State.flags.aimAimCam = v end})
+CombatTab:CreateToggle({Name = "Pass hitPart/hitPos (Cactus/Popcorn)", CurrentValue = true, Flag = "useHitPart",
+    Callback = function(v) State.flags.useHitPart = v end})
+CombatTab:CreateToggle({Name = "Force slice=true (Kiwi)", CurrentValue = false, Flag = "forceSlice",
+    Callback = function(v) State.flags.forceSlice = v end})
+CombatTab:CreateToggle({Name = "Force ripeness=1 (Tomato)", CurrentValue = true, Flag = "forceRipe",
+    Callback = function(v) State.flags.forceRipe = v end})
+CombatTab:CreateToggle({Name = "Reset client cooldowns (spammy)", CurrentValue = false, Flag = "autoResetCd",
+    Callback = function(v) State.flags.autoResetCd = v end})
+CombatTab:CreateToggle({Name = "Respect CombatConfig cooldowns", CurrentValue = true, Flag = "safeCooldown",
+    Callback = function(v) State.flags.safeCooldown = v end})
+
+CombatTab:CreateSection("Timing (fallback if CombatConfig missing)")
+CombatTab:CreateSlider({Name = "Fire interval", Range = {0.01, 1}, Increment = 0.01, Suffix = "s",
+    CurrentValue = 0.05, Flag = "fireInterval",
+    Callback = function(v) State.vals.fireInterval = v end})
+CombatTab:CreateSlider({Name = "Reload delay", Range = {0.3, 5}, Increment = 0.1, Suffix = "s",
+    CurrentValue = 1.2, Flag = "reloadDelay",
+    Callback = function(v) State.vals.reloadDelay = v end})
+
+MoveTab:CreateSection("Speed")
+MoveTab:CreateToggle({Name = "WalkSpeed override", CurrentValue = false, Flag = "speedOverride",
+    Callback = function(v)
+        State.flags.speedOverride = v
+        if not v then
+            local hum = getHum()
+            if hum then
+                local dw = getChar() and getChar():GetAttribute("DefaultWalk") or 16
+                hum.WalkSpeed = dw
+            end
+        end
+    end})
+MoveTab:CreateSlider({Name = "WalkSpeed value", Range = {16, 32}, Increment = 1, Suffix = " studs/s",
+    CurrentValue = 24, Flag = "walkSpeed",
+    Callback = function(v) State.vals.walkSpeed = v end})
+
+MoveTab:CreateToggle({Name = "JumpHeight override", CurrentValue = false, Flag = "jumpOverride",
+    Callback = function(v)
+        State.flags.jumpOverride = v
+        if not v then
+            local hum = getHum()
+            if hum then
+                local dj = getChar() and getChar():GetAttribute("DefaultJump") or 16
+                hum.JumpHeight = dj
+            end
+        end
+    end})
+MoveTab:CreateSlider({Name = "JumpHeight value", Range = {8, 25}, Increment = 1, Suffix = " studs",
+    CurrentValue = 16, Flag = "jumpHeight",
+    Callback = function(v) State.vals.jumpHeight = v end})
+
+MoveTab:CreateSection("Attribute Boosts")
+MoveTab:CreateToggle({Name = "LocalMoveMult active", CurrentValue = false, Flag = "moveMult",
+    Callback = function(v)
+        State.flags.moveMult = v
+        if not v then setAttr("LocalMoveMult", nil) end
+    end})
+MoveTab:CreateSlider({Name = "LocalMoveMult", Range = {0.1, 2.5}, Increment = 0.1, Suffix = "x",
+    CurrentValue = 1.5, Flag = "moveMultVal",
+    Callback = function(v) State.vals.moveMult = v end})
+
+MoveTab:CreateToggle({Name = "SpeedUp active", CurrentValue = false, Flag = "speedUp",
+    Callback = function(v)
+        State.flags.speedUp = v
+        if not v then setAttr("SpeedUp", nil) end
+    end})
+MoveTab:CreateSlider({Name = "SpeedUp", Range = {0.1, 2.0}, Increment = 0.1, Suffix = "x",
+    CurrentValue = 1.7, Flag = "speedUpVal",
+    Callback = function(v) State.vals.boostMult = v end})
+
+MoveTab:CreateToggle({Name = "LocalBoostUntil (timer)", CurrentValue = false, Flag = "boostUntil",
+    Callback = function(v)
+        State.flags.boostUntil = v
+        if not v then setAttr("LocalBoostUntil", 0) end
+    end})
+
+MoveTab:CreateToggle({Name = "AltHasteUntil (timer)", CurrentValue = false, Flag = "altHasteUntil",
+    Callback = function(v)
+        State.flags.altHasteUntil = v
+        if not v then
+            setAttr("AltHasteUntil", 0)
+            setAttr("AltHaste", nil)
+        end
+    end})
+MoveTab:CreateSlider({Name = "AltHaste", Range = {0.1, 2.0}, Increment = 0.1, Suffix = "x",
+    CurrentValue = 1.5, Flag = "altHasteVal",
+    Callback = function(v) State.vals.altHaste = v end})
+
+MoveTab:CreateToggle({Name = "CarryMult active", CurrentValue = false, Flag = "carryMult",
+    Callback = function(v)
+        State.flags.carryMult = v
+        if not v then setAttr("CarryMult", nil) end
+    end})
+MoveTab:CreateSlider({Name = "CarryMult", Range = {0.1, 2.0}, Increment = 0.1, Suffix = "x",
+    CurrentValue = 2.0, Flag = "carryMultVal",
+    Callback = function(v) State.vals.carryMult = v end})
+
+MoveTab:CreateToggle({Name = "LocalHyperUntil (timer)", CurrentValue = false, Flag = "hyperUntil",
+    Callback = function(v)
+        State.flags.hyperUntil = v
+        if not v then setAttr("LocalHyperUntil", 0) end
+    end})
+
+MoveTab:CreateSection("Glide / Hover / Jump")
+MoveTab:CreateToggle({Name = "Glide (force Gliding=true)", CurrentValue = false, Flag = "glide",
+    Callback = function(v)
+        State.flags.glide = v
+        if v then
+            setAttr("Gliding", true)
+            fireMoveState(true, getAttr("Sprinting", false))
+        else
+            setAttr("Gliding", false)
+            fireMoveState(false, getAttr("Sprinting", false))
+        end
+    end})
+
+MoveTab:CreateToggle({Name = "Spoof Sprint (MoveState)", CurrentValue = false, Flag = "spoofSprint",
+    Callback = function(v)
+        State.flags.spoofSprint = v
+        if MoveState then fireMoveState(State.flags.glide, v) end
+    end})
+
+MoveTab:CreateToggle({Name = "Hover (LocalHover=1)", CurrentValue = false, Flag = "hover",
+    Callback = function(v)
+        State.flags.hover = v
+        pcall(function() LP:SetAttribute("LocalHover", v and 1 or nil) end)
+    end})
+
+MoveTab:CreateToggle({Name = "DoubleJump (BonsaiCast on fall)", CurrentValue = false, Flag = "doubleJump",
+    Callback = function(v) State.flags.doubleJump = v end})
+
+MoveTab:CreateToggle({Name = "No Jump Cooldown (spam jump)", CurrentValue = false, Flag = "noJumpCd",
+    Callback = function(v) State.flags.noJumpCd = v end})
+
+MoveTab:CreateSection("Anti-Slow")
+MoveTab:CreateToggle({Name = "NoSlow (reset LocalSlowUntil / HeldUntil)", CurrentValue = false, Flag = "noSlow",
+    Callback = function(v) State.flags.noSlow = v end})
+
+TargetTab:CreateSection("Targeting")
+TargetTab:CreateToggle({Name = "Auto-Detect PlantType", CurrentValue = true, Flag = "autoDetect",
+    Callback = function(v) State.flags.autoDetect = v end})
+TargetTab:CreateSlider({Name = "Target scan interval", Range = {0.1, 2}, Increment = 0.05, Suffix = "s",
+    CurrentValue = 0.3, Flag = "scanInterval",
+    Callback = function(v) State.vals.scanInterval = v end})
+TargetTab:CreateSlider({Name = "Max target range", Range = {50, 10000}, Increment = 50, Suffix = " studs",
+    CurrentValue = 10000, Flag = "maxRange",
+    Callback = function(v) State.vals.maxRange = v end})
+
+VisualTab:CreateSection("ESP (Bots)")
+VisualTab:CreateToggle({Name = "Enable ESP", CurrentValue = false, Flag = "espEnabled",
+    Callback = function(v) State.flags.espEnabled = v end})
+VisualTab:CreateToggle({Name = "Show Name", CurrentValue = true, Flag = "espShowName",
+    Callback = function(v) State.flags.espShowName = v end})
+VisualTab:CreateToggle({Name = "Show Health", CurrentValue = true, Flag = "espShowHealth",
+    Callback = function(v) State.flags.espShowHealth = v end})
+VisualTab:CreateSlider({Name = "ESP max distance", Range = {100, 5000}, Increment = 50, Suffix = " studs",
+    CurrentValue = 2000, Flag = "espMaxDistance",
+    Callback = function(v) State.vals.espMaxDistance = v end})
+
+VisualTab:CreateSection("Hitbox Extender (Bots)")
+VisualTab:CreateToggle({Name = "Enable Hitbox Extender", CurrentValue = false, Flag = "hitboxEnabled",
+    Callback = function(v) State.flags.hitboxEnabled = v end})
+VisualTab:CreateToggle({Name = "Extend Head", CurrentValue = true, Flag = "hitboxHead",
+    Callback = function(v) State.flags.hitboxHead = v end})
+VisualTab:CreateToggle({Name = "Extend Body", CurrentValue = true, Flag = "hitboxBody",
+    Callback = function(v) State.flags.hitboxBody = v end})
+VisualTab:CreateToggle({Name = "Extend Tank", CurrentValue = false, Flag = "hitboxTank",
+    Callback = function(v) State.flags.hitboxTank = v end})
+VisualTab:CreateSlider({Name = "Hitbox size multiplier", Range = {1.0, 5.0}, Increment = 0.1, Suffix = "x",
+    CurrentValue = 2.0, Flag = "hitboxSize",
+    Callback = function(v) State.vals.hitboxSize = v end})
+
+InfoTab:CreateSection("Status")
+local infoParagraph = InfoTab:CreateParagraph({Title = "Live Status", Content = "—"})
+
+local function refreshInfo()
+    local pt = State.plantType or (getChar() and getChar():GetAttribute("PlantType")) or "?"
+    local target = State.scanCache.target
+    local dist = State.scanCache.dist
+    local tname = target and target.Name or "—"
+    local tdist = (dist and dist < math.huge) and string.format("%.1fm", dist) or "—"
+    local sig = getFireSignature()
+    local hum = getHum()
+    local ws = hum and string.format("%.1f", hum.WalkSpeed) or "?"
+    local jh = hum and string.format("%.1f", hum.JumpHeight) or "?"
+    local ammoStr = string.format("%d/%d%s",
+        math.floor(ammo.current + 0.5), ammo.max,
+        ammo.reloading and " (reloading)" or "")
+    local text = string.format(
+        "PlantType: %s\nFire signature: %s\nTarget: %s (%s)\nAmmo: %s\nFires: %d | Reloads: %d\nWalkSpeed: %s | JumpHeight: %s\nESP: %s | Hitbox: %s",
+        tostring(pt), sig, tname, tdist, ammoStr,
+        State.stats.fires, State.stats.reloads,
+        ws, jh,
+        State.flags.espEnabled and "ON" or "OFF",
+        State.flags.hitboxEnabled and "ON" or "OFF"
+    )
+    pcall(function()
+        infoParagraph:Set({Title = "Live Status", Content = text})
+    end)
+end
+
+task.spawn(function()
+    while true do
+        pcall(refreshInfo)
+        task.wait(0.25)
+    end
+end)
+
+SettingsTab:CreateSection("Hub")
+SettingsTab:CreateButton({Name = "Reset stats", Callback = function()
+    State.stats.fires = 0
+    State.stats.reloads = 0
+    refreshInfo()
+end})
+SettingsTab:CreateButton({Name = "Force PlantType re-detect", Callback = function()
+    local c = getChar()
+    if not c then return end
+    local pt = c:GetAttribute("PlantType")
+    if pt then State.plantType = pt end
+    initAmmo()
+    refreshInfo()
+end})
+SettingsTab:CreateButton({Name = "Force Reload now", Callback = function()
+    ammo.reloading = false
+    tryReload()
+    refreshInfo()
+end})
+
+UserInputService.InputBegan:Connect(function(input, gp)
+    if gp then return end
+    if input.KeyCode == Enum.KeyCode.F8 then
+        State.flags.autoKill = not State.flags.autoKill
+    end
+end)
+
+refreshInfo()
+print("[Garden of AISlop] loaded.")
