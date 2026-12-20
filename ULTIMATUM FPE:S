@@ -1,3 +1,8 @@
+if type(setthreadidentity) == "function" then
+    local cur = type(getthreadidentity) == "function" and getthreadidentity() or 0
+    if cur < 8 then pcall(setthreadidentity, 8) end
+end
+
 local U = {}
 
 U.Rayfield = loadstring(game:HttpGet('https://sirius.menu/rayfield'))()
